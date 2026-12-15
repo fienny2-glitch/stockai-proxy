@@ -8,7 +8,7 @@ const J=(o,s,c)=>new Response(JSON.stringify(o),{status:s,headers:{...c,'Content
 async function ask(env,model,sys,user){
  const body={model,temperature:0.4,max_tokens:1500,messages:[{role:'system',content:sys},{role:'user',content:user}]};
  if(model.startsWith('openai/'))body.reasoning_effort='low';
- const r=await fetch('https://api.groq.com/openai/v1/chat/completions',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+env.GROQ_KEY},body:JSON.stringify(body)});
+ const r=await fetch('https://api.groq.com/openai/v1/chat/completions',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+String(env.GROQ_KEY||'').trim()},body:JSON.stringify(body)});
  const d=await r.json();if(!r.ok)throw Error((d.error&&d.error.message)||'KI-Fehler');
  const t=String(d.choices[0].message.content||'').replace(/<think>[\s\S]*?<\/think>/g,'');
  const m=t.match(/\{[\s\S]*\}/);if(!m)throw Error('unlesbar');
@@ -17,11 +17,11 @@ async function ask(env,model,sys,user){
 }
 const str=x=>String(x==null?'':x).replace(/\s+/g,' ').slice(0,40);
 async function vision(env,img){
- const r=await fetch('https://api.groq.com/openai/v1/chat/completions',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+env.GROQ_KEY},
+ const r=await fetch('https://api.groq.com/openai/v1/chat/completions',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+String(env.GROQ_KEY||'').trim()},
   body:JSON.stringify({model:env.GROQ_MODEL||'qwen/qwen3.8-27b',temperature:0.2,max_tokens:2000,messages:[{role:'user',content:[{type:'text',text:PROMPT},{type:'image_url',image_url:{url:'data:image/jpeg;base64,'+img}}]}]})});
- const d=await r.json();if(!r.ok)throw Error('vision');
+ const d=await r.json();if(!r.ok)throw Error('Bild-KI: '+((d.error&&d.error.message)||('Fehler '+r.status)));
  const t=String(d.choices[0].message.content||'').replace(/<think>[\s\S]*?<\/think>/g,''),m=t.match(/\{[\s\S]*\}/);
- if(!m)throw Error('vision');return JSON.parse(m[0]);
+ if(!m)throw Error('Bild-KI-Antwort unlesbar');return JSON.parse(m[0]);
 }
 async function debate(env,facts){
  const models=(env.DEBATE_MODELS?String(env.DEBATE_MODELS).split(','):MODELS).slice(0,3);
@@ -46,14 +46,14 @@ export default{async fetch(req,env){
    const q=new URLSearchParams(u.searchParams),ep=q.get('e');q.delete('e');q.delete('apikey');
    if(!['time_series','symbol_search'].includes(ep))return J({error:'Ungültig.'},400,cors);
    const ck=new Request('https://cache.local/'+ep+'?'+q);let r=await caches.default.match(ck);
-   if(!r){const f=await fetch('https://api.twelvedata.com/'+ep+'?'+q+'&apikey='+env.TD_KEY);
+   if(!r){const f=await fetch('https://api.twelvedata.com/'+ep+'?'+q+'&apikey='+String(env.TD_KEY||'').trim());
     r=new Response(await f.text(),{status:f.status,headers:{'Content-Type':'application/json','Cache-Control':'max-age=45'}});
     if(f.ok)await caches.default.put(ck,r.clone())}
    return new Response(r.body,{status:r.status,headers:{...cors,'Content-Type':'application/json'}})}
   if(u.pathname==='/ai'&&req.method==='POST'){
    const b=await req.json(),img=String(b.image||'');
    if(img.length<1000||img.length>2500000)return J({error:'Bild ungültig oder zu groß.'},400,cors);
-   const r=await fetch('https://api.groq.com/openai/v1/chat/completions',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+env.GROQ_KEY},
+   const r=await fetch('https://api.groq.com/openai/v1/chat/completions',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+String(env.GROQ_KEY||'').trim()},
     body:JSON.stringify({model:env.GROQ_MODEL||'qwen/qwen3.8-27b',temperature:0.2,max_tokens:2000,messages:[{role:'user',content:[{type:'text',text:PROMPT},{type:'image_url',image_url:{url:'data:image/jpeg;base64,'+img}}]}]})});
    const d=await r.json();
    if(!r.ok)return J({error:(d.error&&d.error.message)||'KI-Fehler'},502,cors);
@@ -64,12 +64,14 @@ export default{async fetch(req,env){
    const d=await debate(env,facts);
    return d?J(d,200,cors):J({error:'Keine KI erreichbar. Bitte später noch einmal versuchen.'},502,cors)}
   if(u.pathname==='/aidebate'&&req.method==='POST'){
-   const b=await req.json(),img=String(b.image||'');
-   if(img.length<1000||img.length>2500000)return J({error:'Bild ungültig oder zu groß.'},400,cors);
-   const a=await vision(env,img);
+   const b=await req.json();let a=(b.a&&typeof b.a==='object')?b.a:null;
+   if(!a){const img=String(b.image||'');
+    if(img.length<1000||img.length>2500000)return J({error:'Bild ungültig oder zu groß.'},400,cors);
+    a=await vision(env,img)}
+   a={trend:str(a.trend),signal:str(a.signal),grund:String(a.grund||'').replace(/\s+/g,' ').slice(0,240),risiko:str(a.risiko),unterstuetzung:str(a.unterstuetzung),widerstand:str(a.widerstand),qualitaet:str(a.qualitaet)};
    if(a.qualitaet==='schlecht')return J({a,final:'WAIT',counts:{BUY:0,SELL:0,WAIT:1},r2:[],note:'Das Bild ist zu unklar für eine Diskussion.'},200,cors);
    const facts='Analyse eines Chart-Screenshots, nur aus dem Bild gelesen. Trend: '+str(a.trend)+'. Unterstützung: '+str(a.unterstuetzung)+'. Widerstand: '+str(a.widerstand)+'. Risiko: '+str(a.risiko)+'. Bildqualität: '+str(a.qualitaet)+'. Einschätzung der Bild-KI: '+str(a.signal)+' - '+String(a.grund||'').replace(/\s+/g,' ').slice(0,240)+'.';
    const d=await debate(env,facts);
    return d?J({a,...d},200,cors):J({error:'Keine KI erreichbar. Bitte später noch einmal versuchen.'},502,cors)}
- }catch(e){return J({error:'Serverfehler.'},500,cors)}
+ }catch(e){return J({error:'Serverfehler: '+String(e&&e.message||e).slice(0,160)},500,cors)}
  return J({error:'Nicht gefunden.'},404,cors)}};
